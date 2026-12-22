@@ -96,6 +96,9 @@ export interface DriverProfileRow {
   start_date: string
   end_date: string | null
   monthly_salary: number
+  pay_model?: 'salaried' | 'rental'
+  daily_rent?: number
+  security_deposit?: number
   car_id: number | null
   incentive_target: number
   incentive_base: number
@@ -108,6 +111,15 @@ export interface DriverProfileRow {
   pan_url: string | null
   active: boolean
   created_at: string | null
+}
+
+export interface RentalDayOverrideRow {
+  id: number
+  driver_profile_id: number
+  date: string
+  reason: 'service' | 'off_day' | 'waived'
+  note: string
+  created_at: string
 }
 
 export interface DriverSettlementRow {

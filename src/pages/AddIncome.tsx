@@ -5,13 +5,24 @@ import { CheckCircle2, Car } from 'lucide-react'
 import { isValidCalendarDate, todayStr } from '../utils/date'
 import { parseNonNegativeNumber, parsePositiveAmount } from '../utils/money'
 
-const PLATFORMS = ['rapido', 'ola', 'uber', 'namma_yatri', 'cash', 'refund', 'other']
+const PLATFORMS = ['rental', 'rapido', 'ola', 'uber', 'namma_yatri', 'cash', 'refund', 'other']
+
+const PLATFORM_LABELS: Record<string, string> = {
+  rental: 'Daily Rent',
+  rapido: 'Rapido',
+  ola: 'Ola',
+  uber: 'Uber',
+  namma_yatri: 'Namma Yatri',
+  cash: 'Cash',
+  refund: 'Refund',
+  other: 'Other',
+}
 
 export default function AddIncome() {
   const cars = useCars()
   const { t } = useLanguage()
   const [date, setDate] = useState(todayStr())
-  const [platform, setPlatform] = useState('rapido')
+  const [platform, setPlatform] = useState('rental')
   const [amount, setAmount] = useState('')
   const [trips, setTrips] = useState('')
   const [note, setNote] = useState('')
@@ -23,7 +34,7 @@ export default function AddIncome() {
     e.preventDefault()
     if (submitting || saved) return
     const parsedAmount = parsePositiveAmount(amount)
-    const parsedTrips = trips === '' ? 0 : parseNonNegativeNumber(trips)
+    const parsedTrips = platform === 'rental' || trips === '' ? 0 : parseNonNegativeNumber(trips)
     if (!isValidCalendarDate(date) || parsedAmount === null || parsedTrips === null) {
       notifyApp('error', 'Enter a valid date, amount, and trip count.')
       return
@@ -31,7 +42,8 @@ export default function AddIncome() {
     if (date > todayStr() && !confirm('This date is in the future. Save this income anyway?')) return
     setSubmitting(true)
     try {
-      const row = { date, platform, amount: parsedAmount, trips: parsedTrips, note, car_id: carId }
+      const effectiveCarId = carId ?? (cars.length === 1 ? cars[0].id : null)
+      const row = { date, platform, amount: parsedAmount, trips: parsedTrips, note, car_id: effectiveCarId }
       if (navigator.onLine && await findDuplicateIncome(row) && !confirm('A matching income already exists. Save another entry?')) return
       await addIncome(row)
       setSaved(true)
@@ -86,7 +98,7 @@ export default function AddIncome() {
                     : 'bg-surface-elevated text-text-secondary border border-border-dim'
                 }`}
               >
-                {p}
+                {PLATFORM_LABELS[p] ?? p}
               </button>
             ))}
           </div>
@@ -109,20 +121,22 @@ export default function AddIncome() {
           />
         </div>
 
-        <div>
-          <label className="block text-sm font-medium text-text-secondary mb-1">
-            {t.numberOfTrips}
-          </label>
-          <input
-            type="number"
-            inputMode="numeric"
-            value={trips}
-            onChange={(e) => setTrips(e.target.value)}
-            placeholder="e.g. 12"
-            className="w-full border border-border-dim bg-surface-elevated rounded-xl px-3 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none transition-colors"
-            min="0"
-          />
-        </div>
+        {platform !== 'rental' && (
+          <div>
+            <label className="block text-sm font-medium text-text-secondary mb-1">
+              {t.numberOfTrips}
+            </label>
+            <input
+              type="number"
+              inputMode="numeric"
+              value={trips}
+              onChange={(e) => setTrips(e.target.value)}
+              placeholder="e.g. 12"
+              className="w-full border border-border-dim bg-surface-elevated rounded-xl px-3 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none transition-colors"
+              min="0"
+            />
+          </div>
+        )}
 
         <div>
           <label className="block text-sm font-medium text-text-secondary mb-1">

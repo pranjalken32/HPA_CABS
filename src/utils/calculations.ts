@@ -97,6 +97,9 @@ export interface WeeklyDriverProfile {
   start_date: string
   end_date: string | null
   monthly_salary: number
+  pay_model?: 'salaried' | 'rental' | null
+  daily_rent?: number
+  security_deposit?: number
   car_id: number | null
   incentive_target: number
   incentive_base: number
@@ -104,6 +107,10 @@ export interface WeeklyDriverProfile {
   incentive_slab: number
   daily_incentive_from?: string | null
   daily_incentive_slabs?: { revenue: number; incentive: number }[]
+}
+
+export function isRentalDriver(driver: { pay_model?: 'salaried' | 'rental' | null }): boolean {
+  return driver.pay_model === 'rental'
 }
 
 export interface DailyIncentiveSlab {
@@ -266,6 +273,7 @@ export function deriveWeeklySettlementRows(
   asOfDate: string,
   manualIncentives: { date: string; amount: number }[] = []
 ): WeeklySettlementRow[] {
+  if (isRentalDriver(driver)) return []
   const rangeEnd = driver.end_date && driver.end_date < asOfDate ? driver.end_date : asOfDate
   if (driver.start_date > rangeEnd) return []
 
@@ -544,6 +552,7 @@ export function calculateMonthlyIncentiveAccrual(
   manualIncentives: { date: string; amount: number }[] = [],
   asOfDate?: string
 ): number {
+  if (isRentalDriver(driver)) return 0
   const monthPrefix = `${year}-${String(month).padStart(2, '0')}`
   const monthStart = `${monthPrefix}-01`
   const monthEnd = `${monthPrefix}-${String(lastDayOfMonth(year, month)).padStart(2, '0')}`
@@ -628,4 +637,150 @@ export function getWeekBalanceAsOf(
     ? row.netPayable
     : days.filter((day) => day.date <= asOfDate).at(-1)?.running ?? row.carryForward
   return due - (row.settlement?.amount ?? 0)
+}
+
+export interface RentalDriverProfile {
+  id: number
+  name: string
+  start_date: string
+  end_date: string | null
+  daily_rent: number
+  security_deposit?: number
+  car_id: number | null
+}
+
+export interface RentalDayOverrideLike {
+  driver_profile_id: number
+  date: string
+  reason: 'service' | 'off_day' | 'waived'
+  note?: string | null
+}
+
+export type RentalDayStatus = 'paid' | 'partial' | 'unpaid' | 'waived'
+
+export interface RentalLedgerDay {
+  date: string
+  expected: number
+  paid: number
+  dayDue: number
+  runningDue: number
+  status: RentalDayStatus
+  override?: RentalDayOverrideLike
+}
+
+export interface RentalLedgerSummary {
+  days: RentalLedgerDay[]
+  totalExpected: number
+  totalPaid: number
+  totalDue: number
+  periodExpected: number
+  periodPaid: number
+  periodDue: number
+  paidDays: number
+  partialDays: number
+  unpaidDays: number
+  waivedDays: number
+  chargeableDays: number
+}
+
+export function deriveRentalLedger(
+  driver: RentalDriverProfile,
+  incomes: { date: string; amount: number; platform: string; car_id: number | null }[],
+  overrides: RentalDayOverrideLike[],
+  asOfDate: string,
+  rangeStart?: string,
+  rangeEnd?: string
+): RentalLedgerSummary {
+  const effectiveEnd = driver.end_date && driver.end_date < asOfDate ? driver.end_date : asOfDate
+  if (driver.start_date > effectiveEnd) {
+    return {
+      days: [],
+      totalExpected: 0,
+      totalPaid: 0,
+      totalDue: 0,
+      periodExpected: 0,
+      periodPaid: 0,
+      periodDue: 0,
+      paidDays: 0,
+      partialDays: 0,
+      unpaidDays: 0,
+      waivedDays: 0,
+      chargeableDays: 0,
+    }
+  }
+
+  const overrideByDate = new Map<string, RentalDayOverrideLike>()
+  for (const override of overrides) {
+    if (override.driver_profile_id === driver.id) {
+      overrideByDate.set(override.date, override)
+    }
+  }
+
+  const paidByDate = new Map<string, number>()
+  for (const income of incomes) {
+    if (income.platform !== 'rental') continue
+    if (income.date < driver.start_date || income.date > effectiveEnd) continue
+    if (driver.car_id !== null && income.car_id !== null && income.car_id !== driver.car_id) continue
+    paidByDate.set(income.date, (paidByDate.get(income.date) ?? 0) + income.amount)
+  }
+
+  const allDays: RentalLedgerDay[] = []
+  let runningDue = 0
+  let totalExpected = 0
+  let totalPaid = 0
+
+  for (let date = driver.start_date; date <= effectiveEnd; date = addLocalDays(date, 1)) {
+    const override = overrideByDate.get(date)
+    const expected = override ? 0 : driver.daily_rent
+    const paid = Math.round((paidByDate.get(date) ?? 0) * 100) / 100
+    const dayDue = Math.round((expected - paid) * 100) / 100
+    runningDue = Math.round((runningDue + dayDue) * 100) / 100
+    totalExpected = Math.round((totalExpected + expected) * 100) / 100
+    totalPaid = Math.round((totalPaid + paid) * 100) / 100
+
+    let status: RentalDayStatus
+    if (override && paid === 0) {
+      status = 'waived'
+    } else if (paid >= expected && expected > 0) {
+      status = 'paid'
+    } else if (paid > 0) {
+      status = expected === 0 ? 'paid' : 'partial'
+    } else {
+      status = 'unpaid'
+    }
+
+    allDays.push({
+      date,
+      expected,
+      paid,
+      dayDue,
+      runningDue,
+      status,
+      override,
+    })
+  }
+
+  const days = allDays.filter((day) => (
+    (!rangeStart || day.date >= rangeStart) &&
+    (!rangeEnd || day.date <= rangeEnd)
+  ))
+
+  const periodExpected = Math.round(days.reduce((sum, day) => sum + day.expected, 0) * 100) / 100
+  const periodPaid = Math.round(days.reduce((sum, day) => sum + day.paid, 0) * 100) / 100
+  const periodDue = Math.round((periodExpected - periodPaid) * 100) / 100
+
+  return {
+    days,
+    totalExpected,
+    totalPaid,
+    totalDue: runningDue,
+    periodExpected,
+    periodPaid,
+    periodDue,
+    paidDays: days.filter((day) => day.status === 'paid').length,
+    partialDays: days.filter((day) => day.status === 'partial').length,
+    unpaidDays: days.filter((day) => day.status === 'unpaid').length,
+    waivedDays: days.filter((day) => day.status === 'waived').length,
+    chargeableDays: days.filter((day) => day.expected > 0).length,
+  }
 }

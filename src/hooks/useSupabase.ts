@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../supabase'
-import type { IncomeRow, ExpenseRow, CarRow, CarDocumentRow, ServiceRecordRow, ProfileRow, FuelLogRow, GoalRow, DriverProfileRow, DriverSettlementRow, DriverDailyIncentiveRow } from '../supabase'
+import type { IncomeRow, ExpenseRow, CarRow, CarDocumentRow, ServiceRecordRow, ProfileRow, FuelLogRow, GoalRow, DriverProfileRow, DriverSettlementRow, DriverDailyIncentiveRow, RentalDayOverrideRow } from '../supabase'
 import { getCachedData, cacheData } from '../utils/offline'
 import { getRecurringRowsToAdd, getRecurringTemplates } from '../utils/calculations'
 import { lastDayOfMonthString } from '../utils/date'
 import { isOnline, queueMutation } from '../utils/offline'
 
-export type { DriverProfileRow, DriverSettlementRow, DriverDailyIncentiveRow }
+export type { DriverProfileRow, DriverSettlementRow, DriverDailyIncentiveRow, RentalDayOverrideRow }
 
 export type AppNotification = {
   id: number
@@ -960,6 +960,55 @@ export async function upsertDriverDailyIncentive(row: {
 export async function removeDriverDailyIncentive(driverProfileId: number, date: string) {
   const { error } = await supabase
     .from('driver_daily_incentives')
+    .delete()
+    .eq('driver_profile_id', driverProfileId)
+    .eq('date', date)
+  if (error) throw error
+  triggerRefresh()
+}
+
+// ---- Rental Day Overrides (No-Rent / Service Days) ----
+
+export function useRentalDayOverrides() {
+  const [data, setData] = useState<RentalDayOverrideRow[]>([])
+  const refresh = useRefresh()
+
+  useEffect(() => {
+    fetchPaged((from, to) => supabase
+      .from('rental_day_overrides')
+      .select('*')
+      .order('date', { ascending: false })
+      .range(from, to))
+      .then((rows) => {
+        setData(rows)
+        cacheData('rental-day-overrides', rows)
+      })
+      .catch((error) => {
+        reportSupabaseError(error, 'Rental day override query')
+        const cached = getCachedData<RentalDayOverrideRow[]>('rental-day-overrides')
+        if (cached) setData(cached)
+      })
+  }, [refresh])
+
+  return data
+}
+
+export async function upsertRentalDayOverride(row: {
+  driver_profile_id: number
+  date: string
+  reason: 'service' | 'off_day' | 'waived'
+  note?: string
+}) {
+  const { error } = await supabase
+    .from('rental_day_overrides')
+    .upsert({ ...row, note: row.note ?? '' }, { onConflict: 'driver_profile_id,date' })
+  if (error) throw error
+  triggerRefresh()
+}
+
+export async function removeRentalDayOverride(driverProfileId: number, date: string) {
+  const { error } = await supabase
+    .from('rental_day_overrides')
     .delete()
     .eq('driver_profile_id', driverProfileId)
     .eq('date', date)
