@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  addIncome,
   notifyApp,
   useDriverProfiles,
   useAllExpenses,
@@ -14,6 +15,9 @@ import {
   useDriverDailyIncentives,
   upsertDriverDailyIncentive,
   removeDriverDailyIncentive,
+  useRentalDayOverrides,
+  upsertRentalDayOverride,
+  removeRentalDayOverride,
   addSettlement,
   updateSettlementAmount,
   removeSettlement,
@@ -21,16 +25,18 @@ import {
   useDriverUsers,
 } from '../hooks/useSupabase'
 import type { DriverProfileRow } from '../hooks/useSupabase'
-import { Users, Plus, Edit2, Trash2, FileText, Upload, X, CheckCircle2, Target, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Users, Plus, Edit2, Trash2, FileText, Upload, X, CheckCircle2, Target, ChevronLeft, ChevronRight, Wrench, UserX } from 'lucide-react'
 import { useLanguage } from '../useLanguage'
 import { isValidCalendarDate, parseLocalDate, todayStr } from '../utils/date'
 import { fmt, parseNonNegativeNumber, parsePositiveAmount } from '../utils/money'
 import {
   deriveDailySettlementDays,
+  deriveRentalLedger,
   deriveWeeklySettlementRows,
   getWeekBalanceAsOf,
+  isRentalDriver,
 } from '../utils/calculations'
-import type { WeeklySettlementLike, WeeklySettlementRow } from '../utils/calculations'
+import type { RentalDayOverrideLike, WeeklySettlementLike, WeeklySettlementRow } from '../utils/calculations'
 
 type SlabInput = { revenue: string; incentive: string }
 
@@ -305,6 +311,123 @@ function DriverWeekTable({
   )
 }
 
+function RentalDriverLedger({
+  driver,
+  incomes,
+  overrides,
+  today,
+  busy,
+  onAddRent,
+  onToggleOverride,
+}: {
+  driver: DriverProfileRow
+  incomes: { date: string; amount: number; platform: string; car_id: number | null }[]
+  overrides: RentalDayOverrideLike[]
+  today: string
+  busy: boolean
+  onAddRent: (date: string, amount: number, note?: string) => Promise<void>
+  onToggleOverride: (date: string, isWaived: boolean) => Promise<void>
+}) {
+  const dailyRent = Number(driver.daily_rent ?? 0)
+  const deposit = Number(driver.security_deposit ?? 0)
+  const ledger = deriveRentalLedger(
+    {
+      id: driver.id,
+      name: driver.name,
+      start_date: driver.start_date,
+      end_date: driver.end_date,
+      daily_rent: dailyRent,
+      security_deposit: deposit,
+      car_id: driver.car_id,
+    },
+    incomes,
+    overrides,
+    today
+  )
+  const recentDays = [...ledger.days].reverse()
+
+  return (
+    <div className="bg-surface-elevated rounded-xl p-3 border border-border-dim space-y-2.5">
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="bg-surface-card rounded-lg p-2">
+          <p className="text-[9px] text-text-muted uppercase">Daily Rent</p>
+          <p className="text-xs font-bold text-white">₹{money(dailyRent)}</p>
+        </div>
+        <div className="bg-surface-card rounded-lg p-2">
+          <p className="text-[9px] text-text-muted uppercase">Deposit</p>
+          <p className="text-xs font-bold text-white">₹{money(deposit)}</p>
+        </div>
+        <div className="bg-surface-card rounded-lg p-2">
+          <p className="text-[9px] text-text-muted uppercase">Collected</p>
+          <p className="text-xs font-bold text-income">₹{money(ledger.totalPaid)}</p>
+        </div>
+      </div>
+
+      {recentDays.length === 0 ? (
+        <p className="text-xs text-text-muted text-center py-2">
+          Starts on {formatDayLabel(driver.start_date)}
+        </p>
+      ) : (
+        <div className="overflow-x-auto -mx-1">
+          <table className="w-full text-[10px] tabular-nums">
+            <thead>
+              <tr className="text-[8px] uppercase text-text-muted">
+                <th className="py-1 px-1 text-left font-medium">Date</th>
+                <th className="py-1 px-1 text-right font-medium">Rent</th>
+                <th className="py-1 px-1 text-right font-medium">Paid</th>
+                <th className="py-1 px-1 text-right font-medium">Due</th>
+                <th className="py-1 px-1 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {recentDays.map((day) => {
+                const remaining = Math.max(0, day.expected - day.paid)
+                return (
+                  <tr key={day.date} className="border-t border-border-dim">
+                    <td className="py-1.5 px-1 text-left whitespace-nowrap text-text-secondary">
+                      {formatShortDay(day.date)}
+                    </td>
+                    <td className="py-1.5 px-1 text-right text-text-secondary">
+                      {day.override ? 'No rent' : `₹${money(day.expected)}`}
+                    </td>
+                    <td className="py-1.5 px-1 text-right text-income">
+                      {day.paid > 0 ? `₹${money(day.paid)}` : '—'}
+                    </td>
+                    <td className={`py-1.5 px-1 text-right font-semibold ${day.runningDue > 0 ? 'text-expense' : 'text-income'}`}>
+                      ₹{money(day.runningDue)}
+                    </td>
+                    <td className="py-1.5 px-1 text-right whitespace-nowrap space-x-1.5">
+                      {remaining > 0 && !day.override && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onAddRent(day.date, remaining)}
+                          className="px-2 py-0.5 rounded bg-white text-black font-semibold text-[9px] disabled:opacity-50"
+                        >
+                          Paid
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onToggleOverride(day.date, Boolean(day.override))}
+                        className="px-1.5 py-0.5 rounded bg-surface-card border border-border-dim text-text-muted hover:text-white text-[9px] disabled:opacity-50"
+                        title={day.override ? 'Restore rent charge' : 'Mark as no-rent / service day'}
+                      >
+                        {day.override ? 'Undo' : <Wrench size={10} className="inline" />}
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function Drivers() {
   const { t } = useLanguage()
   const drivers = useDriverProfiles()
@@ -313,16 +436,20 @@ export default function Drivers() {
   const cars = useCars()
   const settlements = useDriverSettlements({})
   const dailyIncentives = useDriverDailyIncentives()
+  const rentalOverrides = useRentalDayOverrides()
   const [showForm, setShowForm] = useState(false)
   const [editDriver, setEditDriver] = useState<DriverProfileRow | null>(null)
   const [expandedId, setExpandedId] = useState<number | null>(null)
 
   // Form state
+  const [payModel, setPayModel] = useState<'rental' | 'salaried'>('rental')
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [startDateInput, setStartDateInput] = useState(todayStr())
   const [endDateInput, setEndDateInput] = useState('')
   const [salary, setSalary] = useState('')
+  const [dailyRentInput, setDailyRentInput] = useState('950')
+  const [securityDepositInput, setSecurityDepositInput] = useState('0')
   const [carIdInput, setCarIdInput] = useState<string>('')
   const [incTarget, setIncTarget] = useState('')
   const [incBase, setIncBase] = useState(localStorage.getItem('hpa_incentive_base') || '500')
@@ -355,12 +482,15 @@ export default function Drivers() {
   const defaultSlab = localStorage.getItem('hpa_incentive_slab') || '5000'
 
   const resetForm = () => {
+    setPayModel('rental')
     setName('')
     setPhone('')
     setStartDateInput(todayStr())
     setEndDateInput('')
     setSalary('')
-    setCarIdInput('')
+    setDailyRentInput('950')
+    setSecurityDepositInput('0')
+    setCarIdInput(cars.length === 1 ? String(cars[0].id) : '')
     setIncTarget('')
     setIncBase(defaultBase)
     setIncStep(defaultStep)
@@ -374,11 +504,14 @@ export default function Drivers() {
 
   const openEditForm = (d: DriverProfileRow) => {
     setEditDriver(d)
+    setPayModel(isRentalDriver(d) ? 'rental' : 'salaried')
     setName(d.name)
     setPhone(d.phone)
     setStartDateInput(d.start_date)
     setEndDateInput(d.end_date ?? '')
     setSalary(String(d.monthly_salary))
+    setDailyRentInput(String(d.daily_rent ?? 950))
+    setSecurityDepositInput(String(d.security_deposit ?? 0))
     setCarIdInput(d.car_id ? String(d.car_id) : '')
     setIncTarget(d.incentive_target ? String(d.incentive_target) : '')
     setIncBase(d.incentive_base ? String(d.incentive_base) : '500')
@@ -395,36 +528,47 @@ export default function Drivers() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const monthlySalary = parsePositiveAmount(salary)
+    const isRental = payModel === 'rental'
+    const monthlySalary = isRental ? 0 : parsePositiveAmount(salary)
+    const dailyRent = isRental ? parsePositiveAmount(dailyRentInput) : 0
+    const securityDeposit = isRental
+      ? (securityDepositInput === '' ? 0 : parseNonNegativeNumber(securityDepositInput))
+      : 0
     const carId = carIdInput === '' ? null : parseNonNegativeNumber(carIdInput)
-    const incentiveTarget = incTarget === '' ? 0 : parseNonNegativeNumber(incTarget)
-    const incentiveBase = incBase === '' ? 500 : parseNonNegativeNumber(incBase)
-    const incentiveStep = incStep === '' ? 250 : parseNonNegativeNumber(incStep)
-    const incentiveSlab = incSlab === '' ? 5000 : parseNonNegativeNumber(incSlab)
-    const parsedDailySlabs = dailySlabs.map((slab) => ({
+    const incentiveTarget = isRental || incTarget === '' ? 0 : parseNonNegativeNumber(incTarget)
+    const incentiveBase = isRental ? 0 : (incBase === '' ? 500 : parseNonNegativeNumber(incBase))
+    const incentiveStep = isRental ? 0 : (incStep === '' ? 250 : parseNonNegativeNumber(incStep))
+    const incentiveSlab = isRental ? 0 : (incSlab === '' ? 5000 : parseNonNegativeNumber(incSlab))
+    const parsedDailySlabs = isRental ? [] : dailySlabs.map((slab) => ({
       revenue: parseNonNegativeNumber(slab.revenue),
       incentive: parseNonNegativeNumber(slab.incentive),
     }))
-    if (!name.trim() || monthlySalary === null || (carIdInput !== '' && carId === null) || incentiveTarget === null || incentiveBase === null || incentiveStep === null || incentiveSlab === null ||
+    if (!name.trim() || monthlySalary === null || dailyRent === null || securityDeposit === null ||
+      (carIdInput !== '' && carId === null) || incentiveTarget === null || incentiveBase === null || incentiveStep === null || incentiveSlab === null ||
       !isValidCalendarDate(startDateInput) || (endDateInput !== '' && !isValidCalendarDate(endDateInput)) ||
-      (dailyIncentiveFrom !== '' && !isValidCalendarDate(dailyIncentiveFrom)) ||
+      (!isRental && dailyIncentiveFrom !== '' && !isValidCalendarDate(dailyIncentiveFrom)) ||
       parsedDailySlabs.some((slab) => slab.revenue === null || slab.incentive === null)) {
-      notifyApp('error', 'Enter valid driver, date, salary, and incentive values.')
+      notifyApp('error', isRental
+        ? 'Enter valid renter name, dates, daily rent, and deposit.'
+        : 'Enter valid driver, date, salary, and incentive values.')
       return
     }
 
     const payload = {
-      name,
+      name: name.trim(),
       phone,
       start_date: startDateInput,
       end_date: endDateInput || null,
+      pay_model: payModel,
+      daily_rent: dailyRent,
+      security_deposit: securityDeposit,
       monthly_salary: monthlySalary,
       car_id: carId,
       incentive_target: incentiveTarget,
       incentive_base: incentiveBase,
       incentive_step: incentiveStep,
       incentive_slab: incentiveSlab,
-      daily_incentive_from: dailyIncentiveFrom || null,
+      daily_incentive_from: isRental ? null : (dailyIncentiveFrom || null),
       daily_incentive_slabs: parsedDailySlabs as { revenue: number; incentive: number }[],
       dl_url: editDriver?.dl_url ?? null,
       aadhaar_url: editDriver?.aadhaar_url ?? null,
@@ -490,6 +634,35 @@ export default function Drivers() {
             <button type="button" onClick={resetForm} className="text-text-muted hover:text-white">
               <X size={18} />
             </button>
+          </div>
+
+          {/* Pay Model Selector */}
+          <div>
+            <label className="text-[10px] text-text-muted uppercase block mb-1">Model</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPayModel('rental')}
+                className={`py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  payModel === 'rental'
+                    ? 'bg-white text-black'
+                    : 'bg-surface-elevated text-text-secondary border border-border-dim'
+                }`}
+              >
+                Daily Rental
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayModel('salaried')}
+                className={`py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  payModel === 'salaried'
+                    ? 'bg-white text-black'
+                    : 'bg-surface-elevated text-text-secondary border border-border-dim'
+                }`}
+              >
+                Salaried (Legacy)
+              </button>
+            </div>
           </div>
 
           {/* Link Auth User */}
@@ -562,19 +735,50 @@ export default function Drivers() {
             </div>
           </div>
 
-          <div>
-            <label className="text-[10px] text-text-muted uppercase block mb-1">Monthly Salary (₹) *</label>
-            <input
-              type="number"
-              step="0.01"
-              inputMode="decimal"
-              value={salary}
-              onChange={(e) => setSalary(e.target.value)}
-              className="w-full bg-surface-elevated border border-border-dim rounded-xl px-3 py-2 text-sm text-white"
-              placeholder="10000"
-              required
-            />
-          </div>
+          {payModel === 'rental' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[10px] text-text-muted uppercase block mb-1">Daily Rent (₹/day) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={dailyRentInput}
+                  onChange={(e) => setDailyRentInput(e.target.value)}
+                  className="w-full bg-surface-elevated border border-border-dim rounded-xl px-3 py-2 text-sm text-white"
+                  placeholder="950"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[10px] text-text-muted uppercase block mb-1">Deposit (₹, optional)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  inputMode="decimal"
+                  value={securityDepositInput}
+                  onChange={(e) => setSecurityDepositInput(e.target.value)}
+                  className="w-full bg-surface-elevated border border-border-dim rounded-xl px-3 py-2 text-sm text-white"
+                  placeholder="0"
+                />
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="text-[10px] text-text-muted uppercase block mb-1">Monthly Salary (₹) *</label>
+              <input
+                type="number"
+                step="0.01"
+                inputMode="decimal"
+                value={salary}
+                onChange={(e) => setSalary(e.target.value)}
+                className="w-full bg-surface-elevated border border-border-dim rounded-xl px-3 py-2 text-sm text-white"
+                placeholder="10000"
+                required
+              />
+            </div>
+          )}
 
           {/* Car Assignment */}
           <div>
@@ -604,8 +808,8 @@ export default function Drivers() {
             </div>
           </div>
 
-          {/* Incentive Config */}
-          {carIdInput && (
+          {/* Incentive Config (Salaried only) */}
+          {payModel === 'salaried' && carIdInput && (
             <div className="bg-surface-elevated rounded-xl p-3 border border-border-dim space-y-2">
                 <p className="text-[10px] text-text-muted uppercase flex items-center gap-1">
                 <Target size={10} /> {t.dailyIncentiveSlabs}
@@ -699,7 +903,8 @@ export default function Drivers() {
         </div>
       )}
 
-      {drivers.map((driver) => {
+      {[...drivers].sort((a, b) => Number(b.active) - Number(a.active) || b.start_date.localeCompare(a.start_date)).map((driver) => {
+        const rental = isRentalDriver(driver)
         const driverSettlements = settlements.filter(
           (settlement) => settlement.driver_profile_id === driver.id || settlement.driver_name === driver.name
         )
@@ -710,7 +915,24 @@ export default function Drivers() {
           .sort((a, b) => b.date.localeCompare(a.date))
           .slice(0, 10)
 
-        const weeklyRows = deriveWeeklySettlementRows(
+        const rentalLedger = rental
+          ? deriveRentalLedger(
+            {
+              id: driver.id,
+              name: driver.name,
+              start_date: driver.start_date,
+              end_date: driver.end_date,
+              daily_rent: Number(driver.daily_rent ?? 0),
+              security_deposit: Number(driver.security_deposit ?? 0),
+              car_id: driver.car_id,
+            },
+            allIncomes ?? [],
+            rentalOverrides,
+            currentDate
+          )
+          : null
+
+        const weeklyRows = rental ? [] : deriveWeeklySettlementRows(
           driver,
           allIncomes ?? [],
           allExpenses ?? [],
@@ -728,6 +950,61 @@ export default function Drivers() {
           : 0
 
         const isExpanded = expandedId === driver.id
+
+        const handleRentalPayment = async (date: string, amount: number, note?: string) => {
+          setSettlingId(driver.id)
+          try {
+            await addIncome({
+              date,
+              platform: 'rental',
+              amount,
+              trips: 0,
+              note: note?.trim() || `Daily rent - ${driver.name}`,
+              car_id: driver.car_id,
+            })
+            notifyApp('success', `Saved ₹${fmt(amount)} rent for ${date}.`)
+          } catch (error) {
+            console.error('Rent save failed:', error)
+            notifyApp('error', 'Rent payment could not be saved.')
+          } finally {
+            setSettlingId(null)
+          }
+        }
+
+        const handleRentalOverride = async (date: string, isWaived: boolean) => {
+          setSettlingId(driver.id)
+          try {
+            if (isWaived) {
+              await removeRentalDayOverride(driver.id, date)
+            } else {
+              await upsertRentalDayOverride({
+                driver_profile_id: driver.id,
+                date,
+                reason: 'service',
+                note: 'No-rent / service day',
+              })
+            }
+          } catch (error) {
+            console.error('Rental override failed:', error)
+            notifyApp('error', 'Could not update no-rent day.')
+          } finally {
+            setSettlingId(null)
+          }
+        }
+
+        const handleEndRental = async () => {
+          if (!confirm(`End ${driver.name}'s rental as of today (${currentDate})? You can then add a new renter.`)) return
+          setSettlingId(driver.id)
+          try {
+            await updateDriverProfile(driver.id, { end_date: currentDate, active: false })
+            notifyApp('info', `${driver.name} marked as ended on ${currentDate}.`)
+          } catch (error) {
+            console.error('End rental failed:', error)
+            notifyApp('error', 'Could not end rental.')
+          } finally {
+            setSettlingId(null)
+          }
+        }
 
         const handlePayment = async (row: WeeklySettlementRow, amount: number) => {
           const rounded = Math.round(amount * 100) / 100
@@ -818,6 +1095,9 @@ export default function Drivers() {
                 <div>
                   <p className="text-sm font-semibold text-white">{driver.name}</p>
                   <div className="flex items-center gap-2 text-[10px] text-text-muted">
+                    {rental && (
+                      <span className="text-text-secondary">₹{money(Number(driver.daily_rent ?? 0))}/day</span>
+                    )}
                     {driver.phone && <span>{driver.phone}</span>}
                     <span className={driver.active ? 'text-income' : 'text-expense'}>
                       {driver.active ? '● Active' : '● Left'}
@@ -826,33 +1106,63 @@ export default function Drivers() {
                 </div>
               </div>
               <div className="text-right">
-                {Math.abs(latestBalance) < 0.5 ? (
-                  <p className="text-sm font-bold text-income">{t.settled}</p>
+                {rental && rentalLedger ? (
+                  <>
+                    {rentalLedger.totalDue > 0 ? (
+                      <p className="text-sm font-bold text-expense">Due ₹{money(rentalLedger.totalDue)}</p>
+                    ) : rentalLedger.totalDue < 0 ? (
+                      <p className="text-sm font-bold text-income">+₹{money(Math.abs(rentalLedger.totalDue))}</p>
+                    ) : (
+                      <p className="text-sm font-bold text-income">All paid</p>
+                    )}
+                    <p className="text-[10px] text-text-muted">
+                      Deposit ₹{money(Number(driver.security_deposit ?? 0))}
+                    </p>
+                  </>
                 ) : (
-                  <p className={`text-sm font-bold ${balanceClass(latestBalance)}`}>
-                    {latestBalance > 0 ? t.payDriver : t.driverOwes} ₹{money(Math.abs(latestBalance))}
-                  </p>
+                  <>
+                    {Math.abs(latestBalance) < 0.5 ? (
+                      <p className="text-sm font-bold text-income">{t.settled}</p>
+                    ) : (
+                      <p className={`text-sm font-bold ${balanceClass(latestBalance)}`}>
+                        {latestBalance > 0 ? t.payDriver : t.driverOwes} ₹{money(Math.abs(latestBalance))}
+                      </p>
+                    )}
+                    <p className="text-[10px] text-text-muted">{t.balanceNow}</p>
+                  </>
                 )}
-                <p className="text-[10px] text-text-muted">{t.balanceNow}</p>
               </div>
             </div>
 
             {isExpanded && (
               <div className="border-t border-border-dim px-4 py-3 space-y-3">
-                <DriverWeekTable
-                  rows={weeklyRows}
-                  driver={driver}
-                  incomes={allIncomes ?? []}
-                  expenses={allExpenses ?? []}
-                  today={currentDate}
-                  busy={settlingId !== null}
-                  onPay={handlePayment}
-                  onUndo={handleWeeklyUndo}
-                  t={t}
-                />
+                {rental ? (
+                  <RentalDriverLedger
+                    driver={driver}
+                    incomes={allIncomes ?? []}
+                    overrides={rentalOverrides}
+                    today={currentDate}
+                    busy={settlingId !== null}
+                    onAddRent={handleRentalPayment}
+                    onToggleOverride={handleRentalOverride}
+                  />
+                ) : (
+                  <DriverWeekTable
+                    rows={weeklyRows}
+                    driver={driver}
+                    incomes={allIncomes ?? []}
+                    expenses={allExpenses ?? []}
+                    today={currentDate}
+                    busy={settlingId !== null}
+                    onPay={handlePayment}
+                    onUndo={handleWeeklyUndo}
+                    t={t}
+                  />
+                )}
                 <details>
                   <summary className="text-xs text-text-secondary cursor-pointer select-none">{t.editDriverDetails}</summary>
                   <div className="space-y-3 mt-3">
+                {!rental && (
                 <div className="bg-surface-elevated rounded-xl p-3 border border-border-dim space-y-2">
                   <p className="text-[10px] text-text-muted uppercase">{t.manualIncentive}</p>
                   <form onSubmit={handleManualIncentiveSave} className="grid grid-cols-3 gap-1.5">
@@ -920,6 +1230,7 @@ export default function Drivers() {
                     </div>
                   )}
                 </div>
+                )}
                 {/* Documents */}
                 <div>
                   <p className="text-[10px] text-text-muted uppercase mb-2">Documents</p>
@@ -968,14 +1279,23 @@ export default function Drivers() {
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-3 pt-1 flex-wrap">
                   <button
                     onClick={() => openEditForm(driver)}
                     className="flex items-center gap-1 text-xs text-text-secondary hover:text-white transition-colors"
                   >
                     <Edit2 size={12} /> Edit
                   </button>
+                  {rental && driver.active && (
                     <button
+                      disabled={settlingId === driver.id}
+                      onClick={handleEndRental}
+                      className="flex items-center gap-1 text-xs text-yellow-400 hover:text-yellow-300 transition-colors disabled:opacity-50"
+                    >
+                      <UserX size={12} /> End Rental
+                    </button>
+                  )}
+                  <button
                     disabled={removingId === driver.id}
                     onClick={async () => {
                       if (confirm(`Remove ${driver.name}?`)) {

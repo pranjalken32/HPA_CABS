@@ -2,7 +2,10 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMonthFilter } from '../hooks/useMonthFilter'
 import {
+  addIncome,
   notifyApp,
+  removeRentalDayOverride,
+  upsertRentalDayOverride,
   useIncomes,
   useExpenses,
   useAllExpenses,
@@ -12,6 +15,7 @@ import {
   useDriverProfiles,
   useDriverSettlements,
   useDriverDailyIncentives,
+  useRentalDayOverrides,
 } from '../hooks/useSupabase'
 import {
   BarChart,
@@ -37,14 +41,24 @@ import {
   IndianRupee,
   Share2,
   Target,
+  CheckCircle2,
+  Wrench,
 } from 'lucide-react'
 import { generateMonthlySummary, shareViaWhatsApp } from '../utils/share'
 import { lastDayOfMonth, parseLocalDate, todayStr } from '../utils/date'
 import { parsePositiveAmount } from '../utils/money'
-import { calculateMonthlyIncentiveAccrual, deriveWeeklySettlementRows, prorateSalary } from '../utils/calculations'
+import {
+  calculateMonthlyIncentiveAccrual,
+  deriveRentalLedger,
+  deriveWeeklySettlementRows,
+  isRentalDriver,
+  prorateSalary,
+} from '../utils/calculations'
+import type { RentalLedgerDay } from '../utils/calculations'
 import { useLanguage } from '../useLanguage'
 
 const PLATFORM_COLORS: Record<string, string> = {
+  rental: '#06c167',
   rapido: '#f97316',
   ola: '#06c167',
   uber: '#ffffff',
@@ -111,6 +125,11 @@ export default function Dashboard() {
   const goal = useGoal(month)
   const settlements = useDriverSettlements({})
   const dailyIncentives = useDriverDailyIncentives()
+  const rentalOverrides = useRentalDayOverrides()
+  const [selectedRentDay, setSelectedRentDay] = useState<{ driverId: number; date: string } | null>(null)
+  const [rentAmountInput, setRentAmountInput] = useState('')
+  const [rentNoteInput, setRentNoteInput] = useState('')
+  const [rentBusy, setRentBusy] = useState(false)
 
   const totalRevenue = incomes?.reduce((s, i) => s + i.amount, 0) ?? 0
   const totalExpense = expenses?.reduce((s, e) => s + e.amount, 0) ?? 0
@@ -127,10 +146,20 @@ export default function Dashboard() {
   const carWashTotal = expByCategory('car_wash')
   const fareFraudTotal = expByCategory('fare_fraud')
   const emiMonthly = expByCategory('emi')
-  // Salary from driver profiles (prorated based on start/end dates)
+  // Salary from driver profiles (prorated based on start/end dates; salaried drivers only)
   const driverProfiles = useDriverProfiles()
+  const salariedDrivers = driverProfiles.filter((d) => !isRentalDriver(d))
+  const activeMonthSalariedDrivers = salariedDrivers.filter(
+    (d) => d.start_date <= endDate && (!d.end_date || d.end_date >= startDate)
+  )
+  const activeMonthRentalDrivers = driverProfiles.filter(
+    (d) => isRentalDriver(d) && d.start_date <= endDate && (!d.end_date || d.end_date >= startDate)
+  )
+  const hasRental = activeMonthRentalDrivers.length > 0
+  const isPureRentalMonth = hasRental && activeMonthSalariedDrivers.length === 0
+
   const totalDaysInMonth = lastDayOfMonth(y, m)
-  const totalProratedSalary = driverProfiles.reduce((sum, d) => {
+  const totalProratedSalary = salariedDrivers.reduce((sum, d) => {
     return sum + prorateSalary(d.monthly_salary, d.start_date, d.end_date, y, m).amount
   }, 0)
   // Prorate EMI by days elapsed; salary already reflects each driver's employment window.
@@ -140,7 +169,7 @@ export default function Dashboard() {
   const isCurrentMonth = month === todayDateStr.slice(0, 7)
   const daysElapsed = isCurrentMonth ? dayOfMonth : totalDaysInMonth
   const emiTillDate = (emiMonthly / totalDaysInMonth) * daysElapsed
-  const salaryTillDate = driverProfiles.reduce(
+  const salaryTillDate = salariedDrivers.reduce(
     (sum, d) => sum + prorateSalary(
       d.monthly_salary,
       d.start_date,
@@ -151,7 +180,7 @@ export default function Dashboard() {
     ).amount,
     0
   )
-  const incentiveTillDate = driverProfiles.reduce(
+  const incentiveTillDate = salariedDrivers.reduce(
     (sum, driver) => sum + calculateMonthlyIncentiveAccrual(
       driver,
       allIncomes ?? [],
@@ -185,12 +214,100 @@ export default function Dashboard() {
       : 0
   const monthDays = Array.from({ length: daysToCount }, (_, index) => `${month}-${String(index + 1).padStart(2, '0')}`)
   const incomeDates = new Set((incomes ?? []).map((income) => income.date))
-  const missingIncomeDays = monthDays.filter((day) => !incomeDates.has(day)).length
-  const zeroTripRows = (incomes ?? []).filter((income) => income.date <= (monthDays.at(-1) ?? '') && income.trips === 0).length
+  const salariedMonthDays = monthDays.filter((day) =>
+    activeMonthSalariedDrivers.some((d) => d.start_date <= day && (!d.end_date || d.end_date >= day))
+  )
+  const missingIncomeDays = salariedMonthDays.filter((day) => !incomeDates.has(day)).length
+  const zeroTripRows = (incomes ?? []).filter(
+    (income) => income.platform !== 'rental' && income.date <= (monthDays.at(-1) ?? '') && income.trips === 0
+  ).length
   const [goalSubmitting, setGoalSubmitting] = useState(false)
   const asOfDate = todayDateStr
-  const driverDueCards = driverProfiles
-    .filter((driver) => driver.start_date <= endDate && (!driver.end_date || driver.end_date >= startDate))
+  const rentalAsOfDate = month < currentMonth ? endDate : month === currentMonth ? asOfDate : endDate
+  const rentalCards = activeMonthRentalDrivers.map((driver) => ({
+    driver,
+    ledger: deriveRentalLedger(
+      {
+        id: driver.id,
+        name: driver.name,
+        start_date: driver.start_date,
+        end_date: driver.end_date,
+        daily_rent: Number(driver.daily_rent ?? 0),
+        security_deposit: Number(driver.security_deposit ?? 0),
+        car_id: driver.car_id,
+      },
+      allIncomes ?? [],
+      rentalOverrides,
+      rentalAsOfDate,
+      startDate,
+      endDate
+    ),
+  }))
+  const totalPendingRent = rentalCards.reduce((sum, card) => sum + Math.max(0, card.ledger.periodDue), 0)
+  const totalUnpaidRentDays = rentalCards.reduce((sum, card) => sum + card.ledger.unpaidDays + card.ledger.partialDays, 0)
+
+  const handleMarkRentPaid = async (driver: typeof driverProfiles[number], date: string, amount: number, note?: string) => {
+    if (rentBusy) return
+    setRentBusy(true)
+    try {
+      await addIncome({
+        date,
+        platform: 'rental',
+        amount,
+        trips: 0,
+        note: note?.trim() || `Daily rent - ${driver.name}`,
+        car_id: driver.car_id,
+      })
+      notifyApp('success', `Saved ₹${fmt(amount)} rent for ${date}.`)
+      setSelectedRentDay(null)
+      setRentAmountInput('')
+      setRentNoteInput('')
+    } catch (error) {
+      console.error('Rent save failed:', error)
+      notifyApp('error', 'Rent payment could not be saved.')
+    } finally {
+      setRentBusy(false)
+    }
+  }
+
+  const handleToggleNoRentDay = async (driverId: number, date: string, isWaived: boolean, note?: string) => {
+    if (rentBusy) return
+    setRentBusy(true)
+    try {
+      if (isWaived) {
+        await removeRentalDayOverride(driverId, date)
+        notifyApp('info', `Restored rent charge for ${date}.`)
+      } else {
+        await upsertRentalDayOverride({
+          driver_profile_id: driverId,
+          date,
+          reason: 'service',
+          note: note?.trim() || 'No-rent / service day',
+        })
+        notifyApp('info', `Marked ${date} as no-rent / service day.`)
+      }
+      setSelectedRentDay(null)
+      setRentNoteInput('')
+    } catch (error) {
+      console.error('Rental override update failed:', error)
+      notifyApp('error', 'Could not update no-rent day.')
+    } finally {
+      setRentBusy(false)
+    }
+  }
+
+  const openRentDayPanel = (driverId: number, day: RentalLedgerDay, dailyRent: number) => {
+    if (selectedRentDay?.driverId === driverId && selectedRentDay.date === day.date) {
+      setSelectedRentDay(null)
+      return
+    }
+    const remaining = Math.max(0, day.expected - day.paid)
+    setSelectedRentDay({ driverId, date: day.date })
+    setRentAmountInput(String(remaining > 0 ? remaining : dailyRent))
+    setRentNoteInput(day.override?.note ?? '')
+  }
+
+  const driverDueCards = activeMonthSalariedDrivers
     .map((driver) => {
       const driverSettlements = settlements.filter(
         (settlement) => settlement.driver_profile_id === driver.id || settlement.driver_name === driver.name
@@ -413,12 +530,237 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-2 gap-3">
-        <SummaryCard label={t.revenue} value={fmt(totalRevenue)} icon={<IndianRupee size={20} />} color="text-white" />
+        <SummaryCard
+          label={isPureRentalMonth ? 'Rent Collected' : t.revenue}
+          value={fmt(totalRevenue)}
+          icon={<IndianRupee size={20} />}
+          color="text-white"
+        />
         <SummaryCard label={t.netProfit} value={fmt(netProfit)} icon={<Wallet size={20} />} color={netProfit >= 0 ? 'text-income' : 'text-expense'} />
         <SummaryCard label={t.expenses} value={fmt(totalExpense)} icon={<TrendingDown size={20} />} color="text-expense" />
-        <SummaryCard label={t.totalTrips} value={String(totalTrips)} icon={<Car size={20} />} color="text-white" isCurrency={false} />
+        {isPureRentalMonth ? (
+          <SummaryCard
+            label="Pending Rent"
+            value={fmt(totalPendingRent)}
+            icon={<CalendarDays size={20} />}
+            color={totalPendingRent > 0 ? 'text-expense' : 'text-income'}
+            subtitle={totalUnpaidRentDays > 0 ? `${totalUnpaidRentDays} day${totalUnpaidRentDays === 1 ? '' : 's'} unpaid` : 'All paid'}
+          />
+        ) : (
+          <SummaryCard label={t.totalTrips} value={String(totalTrips)} icon={<Car size={20} />} color="text-white" isCurrency={false} />
+        )}
       </div>
-      {(missingIncomeDays > 0 || zeroTripRows > 0) && (
+
+      {/* DAILY RENT TRACKER */}
+      {rentalCards.length > 0 && (
+        <div className="space-y-3">
+          {rentalCards.map(({ driver, ledger }) => {
+            const dailyRent = Number(driver.daily_rent ?? 0)
+            const deposit = Number(driver.security_deposit ?? 0)
+            const todayEntry = isCurrentMonth ? ledger.days.find((d) => d.date === todayDateStr) : undefined
+            const todayRemaining = todayEntry ? Math.max(0, todayEntry.expected - todayEntry.paid) : 0
+            const activeDay = selectedRentDay?.driverId === driver.id
+              ? ledger.days.find((d) => d.date === selectedRentDay.date)
+              : undefined
+
+            return (
+              <div key={driver.id} className="bg-surface-card rounded-2xl p-4 border border-border-dim space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-white">{driver.name}</h3>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface-elevated text-text-secondary border border-border-dim">
+                        ₹{fmt(dailyRent)}/day
+                      </span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface-elevated text-text-muted border border-border-dim">
+                        Deposit ₹{fmt(deposit)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-text-muted mt-1">
+                      Collected ₹{fmt(ledger.periodPaid)} / ₹{fmt(ledger.periodExpected)} · {ledger.paidDays}/{ledger.chargeableDays} days paid
+                      {ledger.waivedDays > 0 ? ` · ${ledger.waivedDays} no-rent` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    {ledger.totalDue > 0 ? (
+                      <>
+                        <p className="text-sm font-bold text-expense">₹{fmt(ledger.totalDue)}</p>
+                        <p className="text-[10px] text-text-muted">he owes you</p>
+                      </>
+                    ) : ledger.totalDue < 0 ? (
+                      <>
+                        <p className="text-sm font-bold text-income">+₹{fmt(Math.abs(ledger.totalDue))}</p>
+                        <p className="text-[10px] text-text-muted">advance paid</p>
+                      </>
+                    ) : (
+                      <span className="text-xs font-semibold text-income flex items-center gap-1">
+                        <CheckCircle2 size={14} /> All paid
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 1-tap Today Actions */}
+                {todayEntry && (
+                  <div className="flex gap-2">
+                    {todayEntry.status === 'paid' ? (
+                      <div className="flex-1 py-2 px-3 rounded-xl bg-income/10 border border-income/20 text-income text-xs font-semibold flex items-center justify-center gap-1.5">
+                        <CheckCircle2 size={14} /> Today paid (₹{fmt(todayEntry.paid)})
+                      </div>
+                    ) : todayEntry.status === 'waived' ? (
+                      <button
+                        type="button"
+                        disabled={rentBusy}
+                        onClick={() => handleToggleNoRentDay(driver.id, todayEntry.date, true)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-surface-elevated border border-border-dim text-text-secondary text-xs font-medium flex items-center justify-center gap-1.5 hover:border-white/30"
+                      >
+                        <Wrench size={13} /> Today: Service / No-Rent (Undo)
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={rentBusy}
+                          onClick={() => handleMarkRentPaid(driver, todayEntry.date, todayRemaining)}
+                          className="flex-1 py-2.5 px-3 rounded-xl bg-white text-black text-xs font-bold hover:bg-gray-200 disabled:opacity-50"
+                        >
+                          Mark Today Paid (₹{fmt(todayRemaining)})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rentBusy}
+                          onClick={() => handleToggleNoRentDay(driver.id, todayEntry.date, false)}
+                          className="py-2.5 px-3 rounded-xl bg-surface-elevated border border-border-dim text-text-secondary text-xs font-medium hover:border-white/30 disabled:opacity-50 flex items-center gap-1"
+                          title="Mark today as no-rent / car in service"
+                        >
+                          <Wrench size={13} /> No Rent
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Month day-by-day rent strip */}
+                {ledger.days.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider text-text-muted font-semibold">
+                        Daily Rent (tap a day to edit)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/drivers')}
+                        className="text-[10px] text-text-secondary underline hover:text-white"
+                      >
+                        Manage renter
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {ledger.days.map((day) => {
+                        const dayNum = Number(day.date.slice(8, 10))
+                        const isSelected = selectedRentDay?.driverId === driver.id && selectedRentDay.date === day.date
+                        const pillStyle = day.status === 'paid'
+                          ? 'bg-income/15 text-income border-income/30'
+                          : day.status === 'partial'
+                            ? 'bg-yellow-500/15 text-yellow-400 border-yellow-500/30'
+                            : day.status === 'waived'
+                              ? 'bg-surface-elevated text-text-muted border-border-dim line-through'
+                              : 'bg-expense/15 text-expense border-expense/30'
+                        return (
+                          <button
+                            key={day.date}
+                            type="button"
+                            onClick={() => openRentDayPanel(driver.id, day, dailyRent)}
+                            className={`py-1.5 rounded-lg border text-xs font-semibold transition-all ${pillStyle} ${
+                              isSelected ? 'ring-2 ring-white' : ''
+                            }`}
+                          >
+                            {dayNum}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] text-text-muted">
+                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-income inline-block" /> Paid</span>
+                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-yellow-400 inline-block" /> Partial</span>
+                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-expense inline-block" /> Unpaid</span>
+                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-text-muted inline-block" /> Service/Off</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline quick editor for tapped day */}
+                {activeDay && (
+                  <div className="bg-surface-elevated rounded-xl p-3 border border-border-dim space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white">
+                        {parseLocalDate(activeDay.date).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}
+                      </span>
+                      <span className="text-text-muted">
+                        Paid ₹{fmt(activeDay.paid)} / ₹{fmt(activeDay.expected)}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={rentAmountInput}
+                        onChange={(e) => setRentAmountInput(e.target.value)}
+                        placeholder={`Amount (₹${dailyRent})`}
+                        className="min-w-0 flex-1 bg-surface-card border border-border-dim rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={rentBusy}
+                        onClick={() => {
+                          const parsed = parsePositiveAmount(rentAmountInput)
+                          if (parsed === null) {
+                            notifyApp('error', 'Enter a valid rent amount.')
+                            return
+                          }
+                          handleMarkRentPaid(driver, activeDay.date, parsed, rentNoteInput)
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-bold disabled:opacity-50"
+                      >
+                        Add Payment
+                      </button>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={rentNoteInput}
+                        onChange={(e) => setRentNoteInput(e.target.value)}
+                        placeholder="Note (e.g. UPI, service day)"
+                        className="min-w-0 flex-1 bg-surface-card border border-border-dim rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-text-muted"
+                      />
+                      <button
+                        type="button"
+                        disabled={rentBusy}
+                        onClick={() => handleToggleNoRentDay(driver.id, activeDay.date, Boolean(activeDay.override), rentNoteInput)}
+                        className="px-3 py-1.5 rounded-lg bg-surface-card border border-border-dim text-xs text-text-secondary hover:text-white disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {activeDay.override ? 'Undo No-Rent' : 'Service / No-Rent'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {isPureRentalMonth ? (
+        totalUnpaidRentDays > 0 && (
+          <div className="bg-surface-card rounded-2xl p-4 border border-border-dim">
+            <p className="text-sm font-semibold text-white">Pending Rent</p>
+            <p className="text-xs text-text-muted mt-1">
+              {totalUnpaidRentDays} day{totalUnpaidRentDays === 1 ? '' : 's'} with unpaid or partial rent (₹{fmt(totalPendingRent)} pending).
+            </p>
+          </div>
+        )
+      ) : (missingIncomeDays > 0 || zeroTripRows > 0) && (
         <div className="bg-surface-card rounded-2xl p-4 border border-border-dim">
           <p className="text-sm font-semibold text-white">{t.dataGaps}</p>
           <p className="text-xs text-text-muted mt-1">
@@ -568,11 +910,17 @@ export default function Dashboard() {
               {grossProfit >= 0 ? '+' : ''}₹{fmt(Math.round(grossProfit))}
             </span>
           </div>
+          {hasRental && totalPendingRent > 0 && (
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-text-muted">Uncollected Rent (Pending)</span>
+              <span className="text-xs font-semibold text-yellow-400">+₹{fmt(Math.round(totalPendingRent))}</span>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Monthly pie charts */}
-      {platformData.length > 0 && (
+      {platformData.length > 0 && !(platformData.length === 1 && platformData[0].name === 'rental') && (
         <div className="bg-surface-card rounded-2xl p-4 border border-border-dim">
           <h3 className="text-sm font-semibold text-text-secondary mb-3">Revenue by Platform</h3>
           <ResponsiveContainer width="100%" height={220}>
@@ -678,7 +1026,9 @@ export default function Dashboard() {
                     <p className="text-sm font-semibold text-white">{ws.week}</p>
                     <p className="text-[11px] text-text-muted">
                       {hasData
-                        ? `${ws.trips} trips · ₹${fmt(ws.revenue)} rev · ₹${fmt(ws.expense)} out`
+                        ? isPureRentalMonth
+                          ? `₹${fmt(ws.revenue)} rent · ₹${fmt(ws.expense)} out`
+                          : `${ws.trips} trips · ₹${fmt(ws.revenue)} rev · ₹${fmt(ws.expense)} out`
                         : 'No data yet'}
                     </p>
                   </div>

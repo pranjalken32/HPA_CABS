@@ -6,11 +6,13 @@ import {
   calculateWeeklyIncentiveForRange,
   calculateWeeklyIncentives,
   deriveDailySettlementDays,
+  deriveRentalLedger,
   getWeekBalanceAsOf,
   deriveWeeklySettlementRows,
   getSettlementCarryForward,
   getRecurringRowsToAdd,
   isDriverPaidExpense,
+  isRentalDriver,
   prorateSalary,
   prorateSalaryForWeek,
 } from './calculations'
@@ -709,5 +711,74 @@ describe('getWeekBalanceAsOf', () => {
   it('uses the full week net once the week has ended', () => {
     const row = { weekEnd: '2026-10-25', netPayable: 5000, carryForward: -1, settlement }
     expect(getWeekBalanceAsOf(row, days, '2026-10-26')).toBe(4400)
+  })
+})
+
+describe('deriveRentalLedger', () => {
+  const ripon = {
+    id: 3,
+    name: 'Ripon',
+    start_date: '2026-12-14',
+    end_date: null,
+    daily_rent: 950,
+    security_deposit: 0,
+    car_id: 1,
+  }
+
+  it('tracks paid, partial, unpaid, and waived service days with cumulative due', () => {
+    const incomes = [
+      { date: '2026-12-14', amount: 950, platform: 'rental', car_id: 1 },
+      { date: '2026-12-15', amount: 500, platform: 'rental', car_id: 1 },
+      { date: '2026-12-16', amount: 1200, platform: 'rapido', car_id: 1 }, // ignored non-rental
+      { date: '2026-12-18', amount: 950, platform: 'rental', car_id: 1 },
+    ]
+    const overrides = [
+      { driver_profile_id: 3, date: '2026-12-17', reason: 'service' as const, note: 'Wheel alignment' },
+    ]
+    const ledger = deriveRentalLedger(ripon, incomes, overrides, '2026-12-18')
+
+    expect(ledger.days.map((d) => d.status)).toEqual(['paid', 'partial', 'unpaid', 'waived', 'paid'])
+    expect(ledger.chargeableDays).toBe(4)
+    expect(ledger.paidDays).toBe(2)
+    expect(ledger.partialDays).toBe(1)
+    expect(ledger.unpaidDays).toBe(1)
+    expect(ledger.waivedDays).toBe(1)
+    expect(ledger.totalExpected).toBe(3800)
+    expect(ledger.totalPaid).toBe(2400)
+    expect(ledger.totalDue).toBe(1400)
+  })
+
+  it('stops accruing rent after end_date and filters period while keeping runningDue', () => {
+    const endedDriver = { ...ripon, end_date: '2026-12-16' }
+    const incomes = [
+      { date: '2026-12-14', amount: 950, platform: 'rental', car_id: 1 },
+    ]
+    const ledger = deriveRentalLedger(endedDriver, incomes, [], '2026-12-23', '2026-12-15', '2026-12-31')
+    expect(ledger.days.map((d) => d.date)).toEqual(['2026-12-15', '2026-12-16'])
+    expect(ledger.totalExpected).toBe(2850)
+    expect(ledger.totalPaid).toBe(950)
+    expect(ledger.totalDue).toBe(1900)
+    expect(ledger.periodDue).toBe(1900)
+  })
+
+  it('excludes rental drivers from salaried weekly settlements and incentive accruals', () => {
+    const rentalProfile = {
+      id: 3,
+      name: 'Ripon',
+      start_date: '2026-12-14',
+      end_date: null,
+      monthly_salary: 0,
+      pay_model: 'rental' as const,
+      daily_rent: 950,
+      security_deposit: 0,
+      car_id: 1,
+      incentive_target: 0,
+      incentive_base: 0,
+      incentive_step: 0,
+      incentive_slab: 0,
+    }
+    expect(isRentalDriver(rentalProfile)).toBe(true)
+    expect(deriveWeeklySettlementRows(rentalProfile, [], [], [], '2026-12-23')).toEqual([])
+    expect(calculateMonthlyIncentiveAccrual(rentalProfile, [], 2026, 12)).toBe(0)
   })
 })
