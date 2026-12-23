@@ -1,9 +1,9 @@
 import { useState, useMemo } from 'react'
-import { useIncomes, useExpenses, useDriverProfiles } from '../hooks/useSupabase'
+import { useIncomes, useExpenses, useDriverProfiles, useDriverDailyIncentives } from '../hooks/useSupabase'
 import { exportToExcel, exportToPDF } from '../utils/export'
 import { parseLocalDate } from '../utils/date'
 import { fmt } from '../utils/money'
-import { prorateSalary } from '../utils/calculations'
+import { calculateMonthlyIncentiveAccrual, isRentalDriver, prorateSalary } from '../utils/calculations'
 import {
   BarChart,
   Bar,
@@ -38,6 +38,7 @@ import {
 } from 'lucide-react'
 
 const PLATFORM_COLORS: Record<string, string> = {
+  rental: '#06b6d4',
   rapido: '#f97316',
   ola: '#06c167',
   uber: '#ffffff',
@@ -75,7 +76,7 @@ type Section = 'overview' | 'revenue' | 'expenses' | 'daily' | 'alerts'
 type TimelineFilter = '1w' | '2w' | '3w' | '4w' | 'all'
 
 export default function Analytics() {
-  const [range, setRange] = useState<'1m' | '2m' | '3m' | '6m'>('2m')
+  const [range, setRange] = useState<'1m' | '2m' | '3m' | '6m' | 'all'>('2m')
   const [openSection, setOpenSection] = useState<Section | null>('overview')
   const [showTimeline, setShowTimeline] = useState(false)
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all')
@@ -83,23 +84,48 @@ export default function Analytics() {
   const [opTimelineFilter, setOpTimelineFilter] = useState<TimelineFilter>('all')
 
   // Calculate date range based on selected range
-  const { startDate, endDate, months } = useMemo(() => {
+  const { queryStartDate, endDate, fixedMonths } = useMemo(() => {
     const now = new Date()
-    const numMonths = range === '1m' ? 1 : range === '2m' ? 2 : range === '3m' ? 3 : 6
     const end = new Date(now.getFullYear(), now.getMonth() + 1, 0)
-    const start = new Date(now.getFullYear(), now.getMonth() - numMonths + 1, 1)
     const endStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}-${String(end.getDate()).padStart(2, '0')}`
+    if (range === 'all') {
+      return { queryStartDate: '2000-01-01', endDate: endStr, fixedMonths: null as string[] | null }
+    }
+    const numMonths = range === '1m' ? 1 : range === '2m' ? 2 : range === '3m' ? 3 : 6
+    const start = new Date(now.getFullYear(), now.getMonth() - numMonths + 1, 1)
     const startStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-01`
     const ms: string[] = []
     for (let i = 0; i < numMonths; i++) {
       const d = new Date(start.getFullYear(), start.getMonth() + i, 1)
       ms.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
     }
-    return { startDate: startStr, endDate: endStr, months: ms }
+    return { queryStartDate: startStr, endDate: endStr, fixedMonths: ms }
   }, [range])
 
-  const allIncomes = useIncomes(startDate, endDate)
-  const allExpenses = useExpenses(startDate, endDate)
+  const allIncomes = useIncomes(queryStartDate, endDate)
+  const allExpenses = useExpenses(queryStartDate, endDate)
+
+  const { startDate, months } = useMemo(() => {
+    if (fixedMonths) {
+      return { startDate: queryStartDate, months: fixedMonths }
+    }
+    const dates = [
+      ...allIncomes.map((i) => i.date),
+      ...allExpenses.map((e) => e.date),
+    ].filter(Boolean).sort()
+    const now = new Date()
+    const fallbackStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    const earliest = dates[0] ?? fallbackStart
+    const [sy, sm] = earliest.split('-').map(Number)
+    const ms: string[] = []
+    const cur = new Date(sy, sm - 1, 1)
+    const endMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+    while (cur <= endMonth) {
+      ms.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`)
+      cur.setMonth(cur.getMonth() + 1)
+    }
+    return { startDate: earliest, months: ms }
+  }, [fixedMonths, queryStartDate, allIncomes, allExpenses])
 
   // ---- KPIs ----
   const totalRevenue = allIncomes.reduce((s, i) => s + i.amount, 0)
@@ -275,16 +301,50 @@ export default function Analytics() {
   const analyticsCarWash = expByCat('car_wash')
   const analyticsFareFraud = expByCat('fare_fraud')
   const analyticsEmi = expByCat('emi')
-  // Salary from driver profiles (prorated by start/end dates, summed across all months in range)
+  // Salary & incentives from salaried driver profiles (prorated by start/end dates, summed across all months in range)
   const analyticsDriverProfiles = useDriverProfiles()
+  const analyticsDailyIncentives = useDriverDailyIncentives()
+  const salariedDrivers = analyticsDriverProfiles.filter((d) => !isRentalDriver(d))
+  const todayObj = new Date()
+  const todayDateStr = `${todayObj.getFullYear()}-${String(todayObj.getMonth() + 1).padStart(2, '0')}-${String(todayObj.getDate()).padStart(2, '0')}`
+  const currentMonthStr = todayDateStr.slice(0, 7)
   const analyticsSalary = months.reduce((total, mo) => {
     const [aY, aM] = mo.split('-').map(Number)
-    return total + analyticsDriverProfiles.reduce(
+    return total + salariedDrivers.reduce(
       (sum, d) => sum + prorateSalary(d.monthly_salary, d.start_date, d.end_date, aY, aM).amount,
       0
     )
   }, 0)
-  const analyticsGrossProfit = totalRevenue - analyticsCng - analyticsPetrol - analyticsCommission - analyticsToll - analyticsCarWash - analyticsFareFraud - analyticsEmi - analyticsSalary
+  const analyticsIncentive = months.reduce((total, mo) => {
+    const [aY, aM] = mo.split('-').map(Number)
+    const cutoff = mo === currentMonthStr ? todayDateStr : undefined
+    return total + salariedDrivers.reduce(
+      (sum, d) => sum + calculateMonthlyIncentiveAccrual(
+        d,
+        allIncomes,
+        aY,
+        aM,
+        analyticsDailyIncentives.filter((entry) => entry.driver_profile_id === d.id),
+        cutoff
+      ),
+      0
+    )
+  }, 0)
+  const analyticsAccruedCats = new Set([
+    'fuel',
+    'commission',
+    'toll',
+    'car_wash',
+    'fare_fraud',
+    'emi',
+    'driver_salary',
+    'driver_advance',
+    'driver_incentive',
+  ])
+  const analyticsOther = allExpenses
+    .filter((e) => !analyticsAccruedCats.has(e.category))
+    .reduce((s, e) => s + e.amount, 0)
+  const analyticsGrossProfit = totalRevenue - analyticsCng - analyticsPetrol - analyticsCommission - analyticsToll - analyticsCarWash - analyticsFareFraud - analyticsEmi - analyticsSalary - analyticsIncentive - analyticsOther
 
   // ---- Alerts / Issues ----
   const alerts: { type: 'warning' | 'danger' | 'info'; message: string }[] = []
@@ -369,17 +429,17 @@ export default function Analytics() {
           Analytics
         </h2>
         <div className="flex gap-1 bg-surface-card rounded-xl p-0.5 border border-border-dim">
-          {(['1m', '2m', '3m', '6m'] as const).map((r) => (
+          {(['1m', '2m', '3m', '6m', 'all'] as const).map((r) => (
             <button
               key={r}
               onClick={() => setRange(r)}
-              className={`px-3 py-1 text-xs rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 text-xs rounded-lg font-medium transition-all ${
                 range === r
                   ? 'bg-white text-black'
                   : 'text-text-muted hover:text-text-secondary'
               }`}
             >
-              {r.toUpperCase()}
+              {r === 'all' ? 'All' : r.toUpperCase()}
             </button>
           ))}
         </div>
@@ -788,12 +848,26 @@ export default function Analytics() {
             {analyticsSalary > 0 && (
               <div className="flex items-center justify-between">
                 <span className="text-xs text-text-muted">− Driver Salary</span>
-                <span className="text-sm font-bold text-expense">₹{fmt(analyticsSalary)}</span>
+                <span className="text-sm font-bold text-expense">₹{fmt(Math.round(analyticsSalary))}</span>
+              </div>
+            )}
+            {analyticsIncentive > 0 && (
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-text-muted">− Driver Incentives</span>
+                <span className="text-sm font-bold text-expense">₹{fmt(Math.round(analyticsIncentive))}</span>
+              </div>
+            )}
+            {analyticsOther > 0 && (
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-text-muted">− Other / Permit / Service</span>
+                <span className="text-sm font-bold text-expense">₹{fmt(Math.round(analyticsOther))}</span>
               </div>
             )}
             <div className="h-px bg-border-dim" />
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-text-secondary">Gross Profit</span>
+              <span className="text-xs font-semibold text-text-secondary">
+                {range === 'all' ? 'Cumulative Gross Profit (All Time)' : 'Gross Profit'}
+              </span>
               <span className={`text-sm font-bold ${analyticsGrossProfit >= 0 ? 'text-income' : 'text-expense'}`}>
                 {analyticsGrossProfit >= 0 ? '+' : ''}₹{fmt(Math.round(analyticsGrossProfit))}
               </span>

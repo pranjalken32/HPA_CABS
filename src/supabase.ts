@@ -39,6 +39,7 @@ export interface CarRow {
   name: string
   number: string
   total_cost: number
+  down_payment?: number
   created_at: string
 }
 

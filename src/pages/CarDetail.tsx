@@ -116,8 +116,10 @@ export default function CarDetail() {
   const totalCarExpenses = nonServiceExpenses.reduce((s, e) => s + e.amount, 0)
   const totalServiceCost = services?.reduce((s, r) => s + r.cost, 0) ?? 0
   const totalRecovered = Math.max(totalGrossIncome - totalCarExpenses - totalServiceCost, 0)
-  const recoveryPercent = car.total_cost > 0 ? Math.min((totalRecovered / car.total_cost) * 100, 100) : 0
-  const remaining = Math.max(car.total_cost - totalRecovered, 0)
+  const cashInvested = (car.down_payment ?? 0) > 0 ? (car.down_payment ?? 0) : car.total_cost
+  const hasSeparateDownPayment = (car.down_payment ?? 0) > 0
+  const recoveryPercent = cashInvested > 0 ? Math.min((totalRecovered / cashInvested) * 100, 100) : 0
+  const remaining = Math.max(cashInvested - totalRecovered, 0)
 
   // Estimate time to recover based on monthly average
   const monthsActive = (() => {
@@ -541,8 +543,15 @@ export default function CarDetail() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-surface-elevated rounded-xl p-3">
-                <p className="text-[10px] text-text-muted uppercase tracking-wider">Car Cost</p>
-                <p className="text-sm font-bold text-text-primary">₹{fmt(car.total_cost)}</p>
+                <p className="text-[10px] text-text-muted uppercase tracking-wider">
+                  {hasSeparateDownPayment ? 'Cash Invested' : 'Car Cost'}
+                </p>
+                <p className="text-sm font-bold text-text-primary">₹{fmt(cashInvested)}</p>
+                {hasSeparateDownPayment && car.total_cost > 0 && (
+                  <p className="text-[10px] text-text-muted mt-0.5">
+                    Car price ₹{fmt(car.total_cost)}
+                  </p>
+                )}
               </div>
               <div className="bg-surface-elevated rounded-xl p-3">
                 <p className="text-[10px] text-text-muted uppercase tracking-wider">Net Recovered</p>
@@ -584,8 +593,8 @@ export default function CarDetail() {
               </div>
             )}
 
-            {car.total_cost === 0 && (
-              <p className="text-xs text-text-muted">Set car total cost to see recovery progress</p>
+            {cashInvested === 0 && (
+              <p className="text-xs text-text-muted">Set car cost or cash invested to see recovery progress</p>
             )}
           </div>
         </div>
