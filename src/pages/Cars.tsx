@@ -13,12 +13,14 @@ export default function Cars() {
   const [name, setName] = useState('')
   const [number, setNumber] = useState('')
   const [totalCost, setTotalCost] = useState('')
+  const [downPayment, setDownPayment] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   const resetForm = () => {
     setName('')
     setNumber('')
     setTotalCost('')
+    setDownPayment('')
     setEditCar(null)
     setShowForm(false)
   }
@@ -29,13 +31,15 @@ export default function Cars() {
     setName(car.name)
     setNumber(car.number)
     setTotalCost(String(car.total_cost))
+    setDownPayment(car.down_payment ? String(car.down_payment) : '')
     setShowForm(true)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const parsedCost = totalCost === '' ? 0 : parseNonNegativeNumber(totalCost)
-    if (!name.trim() || !number.trim() || parsedCost === null) {
+    const parsedDownPayment = downPayment === '' ? 0 : parseNonNegativeNumber(downPayment)
+    if (!name.trim() || !number.trim() || parsedCost === null || parsedDownPayment === null) {
       notifyApp('error', 'Enter a valid car name, registration, and cost.')
       return
     }
@@ -46,12 +50,14 @@ export default function Cars() {
           name: name.trim(),
           number: number.trim().toUpperCase(),
           total_cost: parsedCost,
+          down_payment: parsedDownPayment,
         })
       } else {
         await addCar({
           name: name.trim(),
           number: number.trim().toUpperCase(),
           total_cost: parsedCost,
+          down_payment: parsedDownPayment,
         })
       }
       resetForm()
@@ -112,9 +118,26 @@ export default function Cars() {
               inputMode="decimal"
               value={totalCost}
               onChange={(e) => setTotalCost(e.target.value)}
-              placeholder="e.g. 800000"
+              placeholder="e.g. 640818"
               className="w-full border border-border-dim bg-surface-elevated rounded-xl px-3 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none transition-colors"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text-secondary mb-1">
+              Cash Invested / Down Payment (₹)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              inputMode="decimal"
+              value={downPayment}
+              onChange={(e) => setDownPayment(e.target.value)}
+              placeholder="Leave blank to use full car cost"
+              className="w-full border border-border-dim bg-surface-elevated rounded-xl px-3 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none transition-colors"
+            />
+            <p className="text-[11px] text-text-muted mt-1">
+              Recovery target when the rest is financed via EMI.
+            </p>
           </div>
           <button
             type="submit"

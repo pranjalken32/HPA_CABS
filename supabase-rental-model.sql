@@ -92,3 +92,14 @@ create policy "read rental_day_overrides" on rental_day_overrides
 create policy "owner writes rental_day_overrides" on rental_day_overrides
   for all to authenticated
   using (is_owner()) with check (is_owner());
+
+-- Cash invested / down payment for car recovery (avoids double-counting loan when EMI is already deducted)
+alter table cars
+  add column if not exists down_payment numeric(12, 2) not null default 0;
+
+alter table cars
+  drop constraint if exists cars_down_payment_nonnegative;
+
+alter table cars
+  add constraint cars_down_payment_nonnegative
+    check (down_payment >= 0);
