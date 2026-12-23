@@ -130,13 +130,11 @@ export default function Analytics() {
   // ---- KPIs ----
   const totalRevenue = allIncomes.reduce((s, i) => s + i.amount, 0)
   const totalExpense = allExpenses.reduce((s, e) => s + e.amount, 0)
-  const netProfit = totalRevenue - totalExpense
   const totalTrips = allIncomes.reduce((s, i) => s + i.trips, 0)
   const uniqueDays = new Set(allIncomes.map((i) => i.date)).size
   const avgRevenuePerDay = uniqueDays > 0 ? totalRevenue / uniqueDays : 0
   const avgTripsPerDay = uniqueDays > 0 ? totalTrips / uniqueDays : 0
   const revenuePerTrip = totalTrips > 0 ? totalRevenue / totalTrips : 0
-  const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0
 
   // ---- Monthly trend ----
   const monthlyTrend = months.map((m) => {
@@ -345,6 +343,8 @@ export default function Analytics() {
     .filter((e) => !analyticsAccruedCats.has(e.category))
     .reduce((s, e) => s + e.amount, 0)
   const analyticsGrossProfit = totalRevenue - analyticsCng - analyticsPetrol - analyticsCommission - analyticsToll - analyticsCarWash - analyticsFareFraud - analyticsEmi - analyticsSalary - analyticsIncentive - analyticsOther
+  const analyticsTotalCosts = totalRevenue - analyticsGrossProfit
+  const profitMargin = totalRevenue > 0 ? (analyticsGrossProfit / totalRevenue) * 100 : 0
 
   // ---- Alerts / Issues ----
   const alerts: { type: 'warning' | 'danger' | 'info'; message: string }[] = []
@@ -498,13 +498,13 @@ export default function Analytics() {
             <div className="text-sm font-bold text-white">₹{fmt(totalRevenue)}</div>
           </div>
           <div className="text-center">
-            <div className="text-[10px] text-text-muted uppercase">Expenses</div>
-            <div className="text-sm font-bold text-expense">₹{fmt(totalExpense)}</div>
+            <div className="text-[10px] text-text-muted uppercase">Total Costs</div>
+            <div className="text-sm font-bold text-expense">₹{fmt(Math.round(analyticsTotalCosts))}</div>
           </div>
           <div className="text-center">
-            <div className="text-[10px] text-text-muted uppercase">Net Profit</div>
-            <div className={`text-sm font-bold ${netProfit >= 0 ? 'text-income' : 'text-expense'}`}>
-              ₹{fmt(netProfit)}
+            <div className="text-[10px] text-text-muted uppercase">Gross Profit</div>
+            <div className={`text-sm font-bold ${analyticsGrossProfit >= 0 ? 'text-income' : 'text-expense'}`}>
+              {analyticsGrossProfit >= 0 ? '+' : ''}₹{fmt(Math.round(analyticsGrossProfit))}
             </div>
           </div>
         </div>
