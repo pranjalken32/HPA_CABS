@@ -320,19 +320,27 @@ export default function Dashboard() {
         asOfDate,
         dailyIncentives.filter((entry) => entry.driver_profile_id === driver.id)
       )
-      const latestUnsettledCompleted = rows
+      const coverageDate = month === currentMonth ? asOfDate : endDate
+      const latestCompleted = rows
         .filter((row) => (
-          row.settleable &&
-          row.weekEnd <= (month === currentMonth ? asOfDate : endDate) &&
+          !row.projected &&
+          row.weekEnd <= coverageDate &&
           (month === currentMonth || row.weekEnd >= startDate)
         ))
         .at(-1)
+      const latestRemaining = latestCompleted
+        ? latestCompleted.settlement
+          ? Math.max(0, latestCompleted.netPayable - latestCompleted.settlement.amount)
+          : latestCompleted.settleable
+            ? Math.max(0, latestCompleted.netPayable)
+            : 0
+        : 0
       const projected = month === currentMonth
         ? rows.find((row) => row.projected && row.weekStart <= endDate && row.weekEnd >= startDate)
         : undefined
       return {
         driver,
-        settleable: latestUnsettledCompleted?.netPayable ?? 0,
+        settleable: latestRemaining < 0.5 ? 0 : latestRemaining,
         projected: projected?.basePayable ?? 0,
       }
     })

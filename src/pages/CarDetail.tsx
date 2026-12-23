@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   useCar, useCarDocuments, useServiceRecords, useIncomes, useExpenses, useFuelLogs,
+  useDriverProfiles, useDriverSettlements,
   addCarDocument, addServiceRecord, addFuelLog, updateFuelLog,
   deleteCarDocument, deleteServiceRecord, deleteCar, deleteFuelLog,
   findDuplicateExpense, notifyApp, uploadCarDocFile, getSignedUrl,
@@ -60,6 +61,8 @@ export default function CarDetail() {
   const carIncomes = incomes.filter((i) => i.car_id === carId)
   const allExpenses = useExpenses('2000-01-01', '2099-12-31')
   const carExpenses = allExpenses.filter((e) => e.car_id === carId)
+  const driverProfiles = useDriverProfiles()
+  const driverSettlements = useDriverSettlements()
 
   const fuelLogs = useFuelLogs(carId)
   const [tab, setTab] = useState<Tab>('docs')
@@ -115,7 +118,16 @@ export default function CarDetail() {
   const nonServiceExpenses = carExpenses.filter((e) => e.category !== 'Service' && e.category !== 'service')
   const totalCarExpenses = nonServiceExpenses.reduce((s, e) => s + e.amount, 0)
   const totalServiceCost = services?.reduce((s, r) => s + r.cost, 0) ?? 0
-  const totalRecovered = Math.max(totalGrossIncome - totalCarExpenses - totalServiceCost, 0)
+  const carDriverIds = new Set(driverProfiles.filter((d) => d.car_id === carId).map((d) => d.id))
+  const carDriverNames = new Set(driverProfiles.filter((d) => d.car_id === carId).map((d) => d.name))
+  const totalDriverSettlements = driverSettlements
+    .filter((s) => (s.driver_profile_id != null ? carDriverIds.has(s.driver_profile_id) : carDriverNames.has(s.driver_name)))
+    .reduce((sum, s) => sum + s.amount, 0)
+  const loggedDriverSalaryExpenses = nonServiceExpenses
+    .filter((e) => e.category === 'driver_salary')
+    .reduce((sum, e) => sum + e.amount, 0)
+  const unloggedSettlements = Math.max(totalDriverSettlements - loggedDriverSalaryExpenses, 0)
+  const totalRecovered = Math.max(totalGrossIncome - totalCarExpenses - totalServiceCost - unloggedSettlements, 0)
   const cashInvested = (car.down_payment ?? 0) > 0 ? (car.down_payment ?? 0) : car.total_cost
   const hasSeparateDownPayment = (car.down_payment ?? 0) > 0
   const recoveryPercent = cashInvested > 0 ? Math.min((totalRecovered / cashInvested) * 100, 100) : 0
@@ -563,7 +575,7 @@ export default function CarDetail() {
               </div>
               <div className="bg-surface-elevated rounded-xl p-3">
                 <p className="text-[10px] text-text-muted uppercase tracking-wider">Car Expenses</p>
-                <p className="text-sm font-bold text-expense">₹{fmt(totalCarExpenses + totalServiceCost)}</p>
+                <p className="text-sm font-bold text-expense">₹{fmt(totalCarExpenses + totalServiceCost + unloggedSettlements)}</p>
               </div>
               <div className="bg-surface-elevated rounded-xl p-3 col-span-2">
                 <p className="text-[10px] text-text-muted uppercase tracking-wider">Remaining to Recover</p>
@@ -576,6 +588,9 @@ export default function CarDetail() {
               <div className="space-y-1 text-xs">
                 <div className="flex justify-between"><span className="text-text-muted">Gross income from car</span><span className="text-white">₹{fmt(totalGrossIncome)}</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">− Fuel/EMI/Expenses</span><span className="text-expense">−₹{fmt(totalCarExpenses)}</span></div>
+                {unloggedSettlements > 0 && (
+                  <div className="flex justify-between"><span className="text-text-muted">− Driver settlements</span><span className="text-expense">−₹{fmt(unloggedSettlements)}</span></div>
+                )}
                 <div className="flex justify-between"><span className="text-text-muted">− Service costs</span><span className="text-expense">−₹{fmt(totalServiceCost)}</span></div>
                 <div className="flex justify-between border-t border-border-dim pt-1 mt-1"><span className="text-text-secondary font-semibold">= Net recovered</span><span className="text-income font-bold">₹{fmt(totalRecovered)}</span></div>
               </div>
